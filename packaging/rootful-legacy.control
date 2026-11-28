@@ -1,0 +1,9 @@
+Package: local.selectchomp
+Name: SelectChomp
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: Selection-triggered maze chase. Original maze, ghosts, power pellets, swipe and D-pad controls. rootful-legacy.
+Maintainer: sayadev
+Author: sayadev
+Section: Tweaks
+Depends: firmware (>= 12.0), firmware (<< 14.0), mobilesubstrate

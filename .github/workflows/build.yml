@@ -1,0 +1,89 @@
+name: Build DEB
+on:
+  push:
+    branches: [main]
+    paths: ['**.xm', '**.h', 'tests/**', 'scripts/**', 'packaging/**', Makefile, control, SelectChomp.plist, '.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test maze engine and safety guards
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tests/test_maze.c -o "$RUNNER_TEMP/chomp-test"
+          "$RUNNER_TEMP/chomp-test"
+          clang -fobjc-arc -framework Foundation tests/test_triggers.m -o "$RUNNER_TEMP/chomp-triggers"
+          "$RUNNER_TEMP/chomp-triggers"
+          python3 tests/test_source.py
+  build:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [rootless, rootful, rootful-legacy]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          brew list --versions make >/dev/null || brew install make
+          brew list --versions ldid >/dev/null || brew install ldid
+          brew list --versions xz >/dev/null || brew install xz
+          brew list --versions dpkg >/dev/null || brew install dpkg
+      - name: Install Theos and SDKs
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+          mkdir -p "$HOME/theos/sdks"
+          cp -R "$RUNNER_TEMP/theos-sdks/"*.sdk "$HOME/theos/sdks/"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+      - name: Build package
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "$VARIANT" 2>&1 | tee build.log
+      - name: Validate real DEB
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          VERSION="$(awk '/^Version:/{print $2; exit}' control)"
+          mkdir -p dist
+          for DEB in packages/*.deb; do
+            python3 tests/validate_package.py "$VARIANT" "$DEB"
+            cp "$DEB" "dist/SelectChomp_${VERSION}_${VARIANT}.deb"
+          done
+          test -f "dist/SelectChomp_${VERSION}_${VARIANT}.deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SelectChomp-${{ matrix.variant }}
+          path: dist/*.deb
+          if-no-files-found: error
+      - name: Annotate build failures
+        if: failure()
+        run: python3 scripts/annotate_log.py build.log
+  release:
+    needs: [test, build]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SelectChomp-*
+          path: dist
+          merge-multiple: true
+      - name: Publish all three variants
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(awk '/^Version:/{print $2; exit}' control)"
+          test "$(find dist -name '*.deb' | wc -l | tr -d ' ')" = 3
+          gh release create "v${VERSION}" dist/*.deb --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "SelectChomp ${VERSION}" --notes-file RELEASE-NOTES.md
